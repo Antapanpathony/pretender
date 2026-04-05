@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>PRETENDER — Stealth</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #000; overflow: hidden; font-family: monospace; }
+canvas { display: block; }
+#hud {
+  position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; color: #0f0;
+}
+#crosshair {
+  position: absolute; top: 50%; left: 50%;
+  transform: translate(-50%,-50%);
+  width: 16px; height: 16px;
+}
+#crosshair::before, #crosshair::after {
+  content: ''; position: absolute; background: rgba(255,255,255,0.7);
+}
+#crosshair::before { width: 2px; height: 16px; top: 0; left: 7px; }
+#crosshair::after  { width: 16px; height: 2px; top: 7px; left: 0; }
+#info {
+  position: absolute; top: 12px; left: 12px;
+  font-size: 13px; line-height: 1.7; text-shadow: 0 0 6px #0f0;
+}
+#alert {
+  position: absolute; top: 50%; left: 50%;
+  transform: translate(-50%, -120px);
+  font-size: 18px; color: #f44; text-shadow: 0 0 8px #f44;
+  text-align: center; letter-spacing: 2px;
+  transition: opacity 0.5s;
+}
+#faction-log {
+  position: absolute; bottom: 12px; left: 12px;
+  font-size: 12px; color: #fa0; text-shadow: 0 0 6px #fa0;
+  max-width: 400px;
+}
+#objective {
+  position: absolute; top: 12px; right: 12px;
+  font-size: 13px; text-align: right; color: #0cf;
+  text-shadow: 0 0 6px #0cf;
+}
+#end-screen {
+  display: none;
+  position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+  background: rgba(0,0,0,0.85);
+  color: #fff; font-size: 28px;
+  display: none; align-items: center; justify-content: center;
+  flex-direction: column; gap: 18px;
+  pointer-events: all;
+}
+#end-screen button {
+  background: #222; color: #0f0; border: 1px solid #0f0;
+  padding: 10px 30px; font-size: 16px; font-family: monospace;
+  cursor: pointer; letter-spacing: 2px;
+}
+#end-screen button:hover { background: #0f0; color: #000; }
+#controls-hint {
+  position: absolute; bottom: 12px; right: 12px;
+  font-size: 11px; color: #555; line-height: 1.6;
+  text-align: right;
+}
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="crosshair"></div>
+  <div id="info">
+    <div>THREAT: <span id="threat-level">NONE</span></div>
+    <div>KILLS: <span id="kills">0</span></div>
+    <div>MODE: <span id="mode">GHOST</span></div>
+  </div>
+  <div id="alert"></div>
+  <div id="objective">
+    OBJECTIVE: ELIMINATE OR EXTRACT<br>
+    <span id="target-name" style="color:#f84">TARGET: KOVAC</span><br>
+    <span id="exit-hint" style="color:#555; font-size:11px"></span>
+  </div>
+  <div id="faction-log"></div>
+  <div id="controls-hint">
+    WASD — MOVE &nbsp; MOUSE — LOOK<br>
+    E — ACTION (near NPC)<br>
+    F — SUBDUE (near NPC)<br>
+    R — EXTRACT TARGET (at exit)<br>
+    CLICK — LOCK POINTER
+  </div>
+</div>
+<div id="end-screen">
+  <div id="end-title"></div>
+  <div id="end-desc" style="font-size:15px; color:#aaa; max-width:400px; text-align:center;"></div>
+  <button onclick="location.reload()">RESTART</button>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.162.0/build/three.module.js"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ─── GLOBALS ────────────────────────────────────────────────────────────────
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0a0f);
+scene.fog = new THREE.Fog(0x0a0a0f, 12, 40);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 100);
+camera.position.set(0, 1.7, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ─── POINTER LOCK ───────────────────────────────────────────────────────────
+let yaw = 0, pitch = 0;
+document.addEventListener('click', () => renderer.domElement.requestPointerLock());
+document.addEventListener('pointerlockchange', () => {});
+document.addEventListener('mousemove', e => {
+  if (document.pointerLockElement !== renderer.domElement) return;
+  yaw   -= e.movementX * 0.002;
+  pitch -= e.movementY * 0.002;
+  pitch  = Math.max(-1.2, Math.min(1.2, pitch));
+});
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+const keys = {};
+document.addEventListener('keydown', e => { keys[e.code] = true;  });
+document.addEventListener('keyup',   e => { keys[e.code] = false; });
+
+function keyOnce(code) {
+  if (keys[code]) { keys[code] = false; return true; }
+  return false;
+}
+
+// ─── LIGHTING ────────────────────────────────────────────────────────────────
+const ambient = new THREE.AmbientLight(0x111122, 0.6);
+scene.add(ambient);
+
+function addLight(x, y, z, color=0xffeedd, intensity=1.2, dist=10) {
+  const l = new THREE.PointLight(color, intensity, dist);
+  l.position.set(x, y, z);
+  l.castShadow = true;
+  scene.add(l);
+  return l;
+}
+addLight( 0,  3.5,  0,  0x8899ff, 0.8, 20);
+addLight(-8,  3,   -8,  0xffcc88, 1.0, 12);
+addLight( 8,  3,    8,  0xffcc88, 1.0, 12);
+addLight( 0,  3,   12,  0xff4422, 0.7,  8); // red zone — boss room
+addLight( 0,  3,  -12,  0x22aaff, 0.7,  8); // blue zone
+
+// ─── GEOMETRY HELPERS ────────────────────────────────────────────────────────
+const WALL_MAT  = new THREE.MeshLambertMaterial({ color: 0x223344 });
+const FLOOR_MAT = new THREE.MeshLambertMaterial({ color: 0x1a1a22 });
+const CEIL_MAT  = new THREE.MeshLambertMaterial({ color: 0x111118 });
+
+function box(w, h, d, mat, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  scene.add(m);
+  return m;
+}
+
+// ─── BUILDING LAYOUT ─────────────────────────────────────────────────────────
+// Floor & ceiling (single room: 30×30, subdivided by walls)
+box(30, 0.2, 30, FLOOR_MAT, 0, -0.1, 0);
+box(30, 0.2, 30, CEIL_MAT,  0,  4.1, 0);
+
+// Outer walls
+const wallDefs = [
+  // N/S outer
+  [30, 4, 0.3, 0, 2, -15],
+  [30, 4, 0.3, 0, 2,  15],
+  // E/W outer
+  [0.3, 4, 30, -15, 2, 0],
+  [0.3, 4, 30,  15, 2, 0],
+  // Interior walls — creates 3 rooms + corridor
+  // Horizontal divider (Z=4, gap on E side x=3..7)
+  [10, 4, 0.3, -10, 2, 4],
+  [ 8, 4, 0.3,  9, 2, 4],
+  // Horizontal divider (Z=-4, gap on W side x=-7..-3)
+  [10, 4, 0.3,  10, 2, -4],
+  [ 8, 4, 0.3,  -9, 2, -4],
+  // Vertical room divider (X=4, between Z=4..15, gap at Z=10)
+  [0.3, 4,  5, 4, 2,  7],
+  [0.3, 4,  4, 4, 2, 13],
+  // Vertical room divider (X=-4, between Z=-15..-4, gap at Z=-10)
+  [0.3, 4,  5,-4, 2, -7],
+  [0.3, 4,  4,-4, 2,-13],
+  // Central pillar cluster
+  [1, 4, 1, -1, 2, 0],
+  [1, 4, 1,  1, 2, 2],
+  [1, 4, 1,  1, 2,-2],
+  // Cover boxes (low)
+  [2, 1, 1,  5, 0.5, -8],
+  [2, 1, 1, -5, 0.5,  8],
+  [3, 1, 1,  0, 0.5,  0],
+  [1, 1, 2, -8, 0.5,  0],
+  [1, 1, 2,  8, 0.5,  0],
+];
+
+const wallObjects = [];
+for (const [w,h,d,x,y,z] of wallDefs) {
+  const m = box(w, h, d, WALL_MAT, x, y, z);
+  wallObjects.push({ mesh: m, min: new THREE.Vector3(x-w/2,y-h/2,z-d/2), max: new THREE.Vector3(x+w/2,y+h/2,z+d/2) });
+}
+
+// Exit marker
+const exitMat = new THREE.MeshLambertMaterial({ color: 0x00ff44, emissive: 0x003311 });
+box(2, 0.05, 2, exitMat, 0, 0.01, -14.5); // south exit
+
+// ─── FACTIONS ────────────────────────────────────────────────────────────────
+const FACTIONS = {
+  VIPER:  { color: 0xff3322, name: 'VIPER',  allies: ['VIPER'],  enemies: ['CREST','NEUTRAL'] },
+  CREST:  { color: 0x2244ff, name: 'CREST',  allies: ['CREST'],  enemies: ['VIPER','NEUTRAL'] },
+  NEUTRAL:{ color: 0x888888, name: 'NEUTRAL',allies: ['NEUTRAL'],enemies: [] },
+};
+
+// ─── NPCs ────────────────────────────────────────────────────────────────────
+const NPC_DEFS = [
+  // name, faction, isTarget, startPos, patrolDir
+  { name:'KOVAC',   faction:'VIPER',  isTarget:true,  pos:[ 0,   0,  12], patrol: 1 },
+  { name:'REED',    faction:'VIPER',  isTarget:false, pos:[-6,   0,  10], patrol: 1 },
+  { name:'SANTOS',  faction:'VIPER',  isTarget:false, pos:[ 6,   0,  10], patrol:-1 },
+  { name:'MORLEY',  faction:'CREST',  isTarget:false, pos:[-10,  0,   0], patrol: 1 },
+  { name:'DAHL',    faction:'CREST',  isTarget:false, pos:[ 10,  0,   0], patrol:-1 },
+  { name:'PIKE',    faction:'CREST',  isTarget:false, pos:[-8,   0,  -8], patrol: 1 },
+  { name:'QUINN',   faction:'CREST',  isTarget:false, pos:[ 8,   0,  -8], patrol:-1 },
+  { name:'GREY',    faction:'NEUTRAL',isTarget:false, pos:[ 0,   0,   6], patrol: 1 },
+  { name:'LARS',    faction:'NEUTRAL',isTarget:false, pos:[-3,   0,  -6], patrol:-1 },
+  { name:'VOSS',    faction:'NEUTRAL',isTarget:false, pos:[ 3,   0,  -6], patrol: 1 },
+];
+
+const npcs = [];
+
+function makeNPC(def) {
+  const fac = FACTIONS[def.faction];
+  const g = new THREE.Group();
+
+  // Body
+  const bodyMat = new THREE.MeshLambertMaterial({ color: fac.color });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.1, 0.3), bodyMat);
+  body.position.y = 0.55;
+  g.add(body);
+
+  // Head
+  const headMat = new THREE.MeshLambertMaterial({ color: 0xddbb99 });
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), headMat);
+  head.position.y = 1.3;
+  g.add(head);
+
+  // Vision cone indicator (small box sticking out of face)
+  const eyeMat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x333333 });
+  const eye = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.15), eyeMat);
+  eye.position.set(0, 1.3, 0.25);
+  g.add(eye);
+
+  // Alert indicator above head
+  const alertGeo = new THREE.SphereGeometry(0.12, 6, 6);
+  const alertMat = new THREE.MeshLambertMaterial({ color: 0xffff00, emissive: 0x444400 });
+  const alertBall = new THREE.Mesh(alertGeo, alertMat);
+  alertBall.position.y = 1.8;
+  alertBall.visible = false;
+  g.add(alertBall);
+
+  g.position.set(def.pos[0], 0, def.pos[2]);
+  scene.add(g);
+
+  return {
+    ...def,
+    group: g,
+    alertBall,
+    bodyMat,
+    alive: true,
+    subdued: false,
+    extracted: false,
+    alertLevel: 0,       // 0=none 1=suspicious 2=hostile
+    state: 'patrol',
+    patrolT: 0,
+    patrolSpeed: 0.3 + Math.random() * 0.2,
+    lookDir: new THREE.Vector3(0, 0, 1),
+    lastKnownPlayer: null,
+    facingAngle: Math.random() * Math.PI * 2,
+  };
+}
+
+for (const def of NPC_DEFS) npcs.push(makeNPC(def));
+
+// ─── PLAYER STATE ────────────────────────────────────────────────────────────
+const playerPos = new THREE.Vector3(0, 1.7, -12);
+let kills = 0;
+let threatLevel = 0; // 0=none 1=suspicious 2=hostile 3=alert cascade
+let gameOver = false;
+let targetExtracted = false;
+const factionLog = [];
+let logTimer = 0;
+
+// ─── COLLISION ───────────────────────────────────────────────────────────────
+const PLAYER_R = 0.35;
+
+function collidesWall(pos) {
+  const px = pos.x, pz = pos.z;
+  for (const w of wallObjects) {
+    if (px+PLAYER_R > w.min.x && px-PLAYER_R < w.max.x &&
+        pz+PLAYER_R > w.min.z && pz-PLAYER_R < w.max.z &&
+        1.7 > w.min.y && 0 < w.max.y) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pushOutWalls(pos) {
+  for (const w of wallObjects) {
+    const px = pos.x, pz = pos.z;
+    if (px+PLAYER_R > w.min.x && px-PLAYER_R < w.max.x &&
+        pz+PLAYER_R > w.min.z && pz-PLAYER_R < w.max.z &&
+        1.7 > w.min.y && 0 < w.max.y) {
+      // push out on shortest axis
+      const dx1 = w.max.x - (px - PLAYER_R);
+      const dx2 = (px + PLAYER_R) - w.min.x;
+      const dz1 = w.max.z - (pz - PLAYER_R);
+      const dz2 = (pz + PLAYER_R) - w.min.z;
+      const m = Math.min(dx1, dx2, dz1, dz2);
+      if (m === dx1) pos.x += dx1;
+      else if (m === dx2) pos.x -= dx2;
+      else if (m === dz1) pos.z += dz1;
+      else pos.z -= dz2;
+    }
+  }
+}
+
+// ─── LINE OF SIGHT ───────────────────────────────────────────────────────────
+function hasLOS(from, to) {
+  const dir = new THREE.Vector3().subVectors(to, from);
+  const dist = dir.length();
+  dir.normalize();
+  // Simple stepping check
+  for (let t = 0.5; t < dist; t += 0.5) {
+    const p = new THREE.Vector3().addVectors(from, dir.clone().multiplyScalar(t));
+    for (const w of wallObjects) {
+      if (p.x > w.min.x && p.x < w.max.x && p.z > w.min.z && p.z < w.max.z) return false;
+    }
+  }
+  return true;
+}
+
+// ─── ALERT SYSTEM ────────────────────────────────────────────────────────────
+function showAlert(msg, color='#f44') {
+  const el = document.getElementById('alert');
+  el.textContent = msg;
+  el.style.color = color;
+  el.style.opacity = '1';
+  setTimeout(() => { el.style.opacity = '0'; }, 2000);
+}
+
+function addLog(msg) {
+  factionLog.unshift(msg);
+  if (factionLog.length > 4) factionLog.pop();
+  document.getElementById('faction-log').innerHTML = factionLog.join('<br>');
+}
+
+function triggerLoyaltyCascade(killedNPC) {
+  const fac = killedNPC.faction;
+  let cascadeCount = 0;
+  for (const n of npcs) {
+    if (!n.alive || n.subdued || n.name === killedNPC.name) continue;
+    if (n.faction === fac) {
+      n.alertLevel = 2;
+      n.state = 'hunt';
+      cascadeCount++;
+    }
+  }
+  if (cascadeCount > 0) {
+    addLog(`▲ LOYALTY CASCADE — ${fac} (${cascadeCount} NPCs alerted)`);
+    showAlert(`LOYALTY CASCADE: ${fac}`, '#fa0');
+    threatLevel = 3;
+  }
+}
+
+// ─── NPC UPDATE ──────────────────────────────────────────────────────────────
+const pHead = new THREE.Vector3();
+const NPC_VIEW_DIST  = 10;
+const NPC_VIEW_ANGLE = Math.PI / 3; // 60°
+
+function updateNPC(npc, dt) {
+  if (!npc.alive || npc.subdued || npc.extracted) return;
+
+  const g = npc.group;
+  pHead.set(playerPos.x, 1.6, playerPos.z);
+  const toPlayer = new THREE.Vector3().subVectors(pHead, g.position);
+  const distToPlayer = toPlayer.length();
+
+  // Vision check
+  const forward = new THREE.Vector3(Math.sin(npc.facingAngle), 0, Math.cos(npc.facingAngle));
+  const angle = forward.angleTo(new THREE.Vector3(toPlayer.x, 0, toPlayer.z));
+
+  let canSee = distToPlayer < NPC_VIEW_DIST && angle < NPC_VIEW_ANGLE && hasLOS(g.position.clone().setY(1.4), pHead);
+
+  if (canSee) {
+    npc.lastKnownPlayer = playerPos.clone();
+    if (npc.alertLevel < 2) {
+      npc.alertLevel = Math.min(2, npc.alertLevel + dt * 1.5);
+    }
+    if (npc.alertLevel >= 2) {
+      npc.state = 'hunt';
+      if (threatLevel < 2) { threatLevel = 2; showAlert('DETECTED!'); }
+    } else if (npc.alertLevel > 0.3) {
+      npc.state = 'investigate';
+      if (threatLevel < 1) { threatLevel = 1; }
+    }
+  } else {
+    if (npc.state !== 'hunt') {
+      npc.alertLevel = Math.max(0, npc.alertLevel - dt * 0.3);
+    }
+    if (npc.alertLevel <= 0) npc.state = 'patrol';
+  }
+
+  // Alert ball
+  npc.alertBall.visible = npc.alertLevel > 0.1;
+  if (npc.alertLevel >= 2) {
+    npc.alertBall.material.color.setHex(0xff2200);
+    npc.alertBall.material.emissive.setHex(0x440000);
+  } else {
+    npc.alertBall.material.color.setHex(0xffff00);
+    npc.alertBall.material.emissive.setHex(0x444400);
+  }
+
+  // Movement
+  const speed = npc.state === 'hunt' ? 2.2 : 1.0;
+  let moveDir = new THREE.Vector3();
+
+  if (npc.state === 'hunt' && npc.lastKnownPlayer) {
+    moveDir.subVectors(npc.lastKnownPlayer, g.position).setY(0).normalize();
+    if (distToPlayer < 1.2) {
+      // Attack — game over
+      if (!gameOver) endGame(false, `${npc.name} neutralized you.`);
+    }
+  } else if (npc.state === 'investigate' && npc.lastKnownPlayer) {
+    moveDir.subVectors(npc.lastKnownPlayer, g.position).setY(0).normalize();
+  } else {
+    // Patrol: walk in facing direction, bounce off walls
+    npc.patrolT += dt;
+    moveDir.set(Math.sin(npc.facingAngle), 0, Math.cos(npc.facingAngle));
+  }
+
+  if (moveDir.length() > 0.01) {
+    const next = g.position.clone().addScaledVector(moveDir, speed * dt);
+    next.y = 0;
+    // Simple wall bounce
+    let hit = false;
+    for (const w of wallObjects) {
+      if (next.x+0.25 > w.min.x && next.x-0.25 < w.max.x &&
+          next.z+0.25 > w.min.z && next.z-0.25 < w.max.z) {
+        hit = true; break;
+      }
+    }
+    if (!hit) {
+      g.position.copy(next);
+      npc.facingAngle = Math.atan2(moveDir.x, moveDir.z);
+    } else {
+      npc.facingAngle += Math.PI * (0.5 + Math.random() * 0.5);
+    }
+    // Boundary
+    g.position.x = Math.max(-14.5, Math.min(14.5, g.position.x));
+    g.position.z = Math.max(-14.5, Math.min(14.5, g.position.z));
+    g.rotation.y = npc.facingAngle;
+  }
+}
+
+// ─── PLAYER UPDATE ───────────────────────────────────────────────────────────
+const moveVec = new THREE.Vector3();
+
+function updatePlayer(dt) {
+  const speed = 5 * dt;
+  moveVec.set(0, 0, 0);
+
+  if (keys['KeyW'] || keys['ArrowUp'])    moveVec.z -= 1;
+  if (keys['KeyS'] || keys['ArrowDown'])  moveVec.z += 1;
+  if (keys['KeyA'] || keys['ArrowLeft'])  moveVec.x -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) moveVec.x += 1;
+
+  if (moveVec.length() > 0) {
+    moveVec.normalize().multiplyScalar(speed);
+    moveVec.applyEuler(new THREE.Euler(0, yaw, 0));
+
+    const nx = playerPos.clone(); nx.x += moveVec.x;
+    if (!collidesWall(nx)) playerPos.x = nx.x; else pushOutWalls(nx), playerPos.x = nx.x;
+
+    const nz = playerPos.clone(); nz.z += moveVec.z;
+    if (!collidesWall(nz)) playerPos.z = nz.z; else pushOutWalls(nz), playerPos.z = nz.z;
+  }
+
+  // Clamp to building
+  playerPos.x = Math.max(-14.5, Math.min(14.5, playerPos.x));
+  playerPos.z = Math.max(-14.5, Math.min(14.5, playerPos.z));
+
+  camera.position.copy(playerPos);
+  camera.rotation.order = 'YXZ';
+  camera.rotation.y = yaw;
+  camera.rotation.x = pitch;
+
+  // Check for actionable NPC nearby
+  let nearest = null, nearDist = 99;
+  for (const n of npcs) {
+    if (!n.alive || n.extracted) continue;
+    const d = n.group.position.distanceTo(playerPos);
+    if (d < nearDist) { nearDist = d; nearest = n; }
+  }
+
+  const actionRange = 2.0;
+
+  // F — Subdue (non-lethal)
+  if (keyOnce('KeyF') && nearest && nearDist < actionRange && !nearest.subdued) {
+    nearest.subdued = true;
+    nearest.alertLevel = 0;
+    nearest.state = 'patrol';
+    nearest.alertBall.visible = false;
+    nearest.group.rotation.x = Math.PI / 2; // fall over
+    nearest.group.position.y = -0.4;
+    addLog(`▸ ${nearest.name} subdued (${nearest.faction})`);
+    showAlert('SUBDUED', '#0f0');
+  }
+
+  // E — Eliminate (lethal)
+  if (keyOnce('KeyE') && nearest && nearDist < actionRange && nearest.alive && !nearest.subdued) {
+    killNPC(nearest);
+  }
+
+  // R — Extract target at exit
+  if (keyOnce('KeyR')) {
+    const onExit = playerPos.z < -13 && Math.abs(playerPos.x) < 2;
+    if (onExit) {
+      const target = npcs.find(n => n.isTarget && n.subdued && !n.extracted);
+      if (target) {
+        target.extracted = true;
+        endGame(true, `${target.name} extracted successfully.`);
+      } else if (npcs.find(n => n.isTarget && !n.alive)) {
+        endGame(true, `Target eliminated. Mission complete.`);
+      } else {
+        showAlert('TARGET NOT SUBDUED', '#fa0');
+      }
+    }
+  }
+
+  // Exit if target already dead
+  if (!gameOver) {
+    const onExit = playerPos.z < -13 && Math.abs(playerPos.x) < 2;
+    if (onExit && !npcs.find(n => n.isTarget && n.alive && !n.extracted)) {
+      document.getElementById('exit-hint').textContent = 'PRESS R TO EXTRACT / EXFIL';
+    } else if (onExit) {
+      document.getElementById('exit-hint').textContent = 'EXIT ZONE — SUBDUE TARGET FIRST';
+    } else {
+      document.getElementById('exit-hint').textContent = '';
+    }
+  }
+}
+
+function killNPC(npc) {
+  npc.alive = false;
+  npc.alertLevel = 0;
+  npc.group.visible = false; // disappear (dropped)
+  // Leave a marker
+  const deadMat = new THREE.MeshLambertMaterial({ color: 0x330000 });
+  const marker = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.1, 0.5), deadMat);
+  marker.position.copy(npc.group.position);
+  marker.position.y = 0.05;
+  scene.add(marker);
+
+  kills++;
+  addLog(`▸ ${npc.name} eliminated (${npc.faction})`);
+
+  if (npc.isTarget) {
+    triggerLoyaltyCascade(npc);
+    endGame(true, `Target ${npc.name} eliminated. Exit now.`);
+  } else {
+    triggerLoyaltyCascade(npc);
+  }
+}
+
+// ─── THREAT LEVEL DECAY ──────────────────────────────────────────────────────
+let threatDecayTimer = 0;
+function updateThreat(dt) {
+  // Only decay if no NPC is hunting
+  const anyHunting = npcs.some(n => n.alive && !n.subdued && n.state === 'hunt');
+  if (!anyHunting) {
+    threatDecayTimer += dt;
+    if (threatDecayTimer > 8) {
+      threatLevel = Math.max(0, threatLevel - 1);
+      threatDecayTimer = 0;
+    }
+  } else {
+    threatDecayTimer = 0;
+  }
+
+  const el = document.getElementById('threat-level');
+  const names = ['NONE','SUSPICIOUS','HOSTILE','CASCADE'];
+  const colors = ['#0f0','#fa0','#f44','#f0f'];
+  el.textContent = names[threatLevel] || 'CASCADE';
+  el.style.color  = colors[threatLevel] || '#f0f';
+  document.getElementById('kills').textContent = kills;
+
+  const aliveHostile = npcs.filter(n => n.alive && !n.subdued && n.faction !== 'NEUTRAL').length;
+  document.getElementById('mode').textContent = aliveHostile === 0 ? 'CLEAN' : threatLevel >= 2 ? 'COMPROMISED' : 'GHOST';
+}
+
+// ─── END GAME ────────────────────────────────────────────────────────────────
+function endGame(success, msg) {
+  if (gameOver) return;
+  gameOver = true;
+  const es = document.getElementById('end-screen');
+  document.getElementById('end-title').textContent = success ? '— MISSION COMPLETE —' : '— MISSION FAILED —';
+  document.getElementById('end-title').style.color = success ? '#0f0' : '#f44';
+  document.getElementById('end-desc').textContent = msg + `  Kills: ${kills}.`;
+  es.style.display = 'flex';
+  document.exitPointerLock();
+}
+
+// ─── MINIMAP (optional simple overhead dots for debug — disabled) ─────────────
+
+// ─── MAIN LOOP ───────────────────────────────────────────────────────────────
+let last = performance.now();
+function loop() {
+  requestAnimationFrame(loop);
+  const now = performance.now();
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (gameOver) { renderer.render(scene, camera); return; }
+
+  updatePlayer(dt);
+  for (const npc of npcs) updateNPC(npc, dt);
+  updateThreat(dt);
+
+  renderer.render(scene, camera);
+}
+loop();
+</script>
+</body>
+</html>
