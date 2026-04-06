@@ -106,7 +106,7 @@ import * as THREE from 'three';
 // ─── GLOBALS ────────────────────────────────────────────────────────────────
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0a0a0f);
-scene.fog = new THREE.Fog(0x0a0a0f, 12, 40);
+scene.fog = new THREE.Fog(0x0a0a0f, 18, 50);
 
 const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 100);
 camera.position.set(0, 1.7, 0);
@@ -124,7 +124,7 @@ window.addEventListener('resize', () => {
 });
 
 // ─── POINTER LOCK ───────────────────────────────────────────────────────────
-let yaw = 0, pitch = 0;
+let yaw = Math.PI, pitch = 0; // face north into building
 document.addEventListener('click', () => renderer.domElement.requestPointerLock());
 document.addEventListener('pointerlockchange', () => {});
 document.addEventListener('mousemove', e => {
@@ -145,26 +145,28 @@ function keyOnce(code) {
 }
 
 // ─── LIGHTING ────────────────────────────────────────────────────────────────
-const ambient = new THREE.AmbientLight(0x111122, 0.6);
+const ambient = new THREE.AmbientLight(0x334455, 2.5);
 scene.add(ambient);
 
-function addLight(x, y, z, color=0xffeedd, intensity=1.2, dist=10) {
+function addLight(x, y, z, color=0xffeedd, intensity=3.0, dist=18) {
   const l = new THREE.PointLight(color, intensity, dist);
   l.position.set(x, y, z);
-  l.castShadow = true;
+  l.castShadow = false; // skip shadows for perf & visibility
   scene.add(l);
   return l;
 }
-addLight( 0,  3.5,  0,  0x8899ff, 0.8, 20);
-addLight(-8,  3,   -8,  0xffcc88, 1.0, 12);
-addLight( 8,  3,    8,  0xffcc88, 1.0, 12);
-addLight( 0,  3,   12,  0xff4422, 0.7,  8); // red zone — boss room
-addLight( 0,  3,  -12,  0x22aaff, 0.7,  8); // blue zone
+addLight( 0,  3.2,  0,   0xaabbdd, 4.0, 28); // central fill
+addLight(-8,  3,   -8,   0xffdd99, 3.0, 16);
+addLight( 8,  3,    8,   0xffdd99, 3.0, 16);
+addLight(-8,  3,    8,   0xddddff, 2.5, 14);
+addLight( 8,  3,   -8,   0xddddff, 2.5, 14);
+addLight( 0,  3,   12,   0xff6633, 2.5, 12); // red zone — KOVAC room
+addLight( 0,  3,  -12,   0x44bbff, 2.5, 12); // blue zone — exit
 
 // ─── GEOMETRY HELPERS ────────────────────────────────────────────────────────
-const WALL_MAT  = new THREE.MeshLambertMaterial({ color: 0x223344 });
-const FLOOR_MAT = new THREE.MeshLambertMaterial({ color: 0x1a1a22 });
-const CEIL_MAT  = new THREE.MeshLambertMaterial({ color: 0x111118 });
+const WALL_MAT  = new THREE.MeshLambertMaterial({ color: 0x3a5068 });
+const FLOOR_MAT = new THREE.MeshLambertMaterial({ color: 0x2a2a36 });
+const CEIL_MAT  = new THREE.MeshLambertMaterial({ color: 0x1e1e28 });
 
 function box(w, h, d, mat, x, y, z) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -240,8 +242,8 @@ const NPC_DEFS = [
   { name:'PIKE',    faction:'CREST',  isTarget:false, pos:[-8,   0,  -8], patrol: 1 },
   { name:'QUINN',   faction:'CREST',  isTarget:false, pos:[ 8,   0,  -8], patrol:-1 },
   { name:'GREY',    faction:'NEUTRAL',isTarget:false, pos:[ 0,   0,   6], patrol: 1 },
-  { name:'LARS',    faction:'NEUTRAL',isTarget:false, pos:[-3,   0,  -6], patrol:-1 },
-  { name:'VOSS',    faction:'NEUTRAL',isTarget:false, pos:[ 3,   0,  -6], patrol: 1 },
+  { name:'LARS',    faction:'NEUTRAL',isTarget:false, pos:[-9,   0,   2], patrol:-1 },
+  { name:'VOSS',    faction:'NEUTRAL',isTarget:false, pos:[ 9,   0,   2], patrol: 1 },
 ];
 
 const npcs = [];
@@ -304,6 +306,7 @@ const playerPos = new THREE.Vector3(0, 1.7, -12);
 let kills = 0;
 let threatLevel = 0; // 0=none 1=suspicious 2=hostile 3=alert cascade
 let gameOver = false;
+let graceTimer = 2.5; // seconds before NPCs can detect player
 let targetExtracted = false;
 const factionLog = [];
 let logTimer = 0;
@@ -402,6 +405,7 @@ function updateNPC(npc, dt) {
   const g = npc.group;
   pHead.set(playerPos.x, 1.6, playerPos.z);
   const toPlayer = new THREE.Vector3().subVectors(pHead, g.position);
+  if (graceTimer > 0) return; // no detection during grace period
   const distToPlayer = toPlayer.length();
 
   // Vision check
@@ -640,6 +644,7 @@ function loop() {
   last = now;
   if (gameOver) { renderer.render(scene, camera); return; }
 
+  if (graceTimer > 0) graceTimer -= dt;
   updatePlayer(dt);
   for (const npc of npcs) updateNPC(npc, dt);
   updateThreat(dt);
