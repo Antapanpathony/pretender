@@ -105,8 +105,8 @@ import * as THREE from 'three';
 
 // ─── GLOBALS ────────────────────────────────────────────────────────────────
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0a0a0f);
-scene.fog = new THREE.Fog(0x0a0a0f, 18, 50);
+scene.background = new THREE.Color(0x111824);
+scene.fog = new THREE.Fog(0x111824, 20, 55);
 
 const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 100);
 camera.position.set(0, 1.7, 0);
@@ -145,28 +145,32 @@ function keyOnce(code) {
 }
 
 // ─── LIGHTING ────────────────────────────────────────────────────────────────
-const ambient = new THREE.AmbientLight(0x334455, 2.5);
-scene.add(ambient);
+// Three.js r155+ uses physically-correct lights (candelas); use
+// Hemisphere + Directional instead of PointLights for reliable brightness.
+const hemi = new THREE.HemisphereLight(0x8899cc, 0x334422, 1.8);
+scene.add(hemi);
 
-function addLight(x, y, z, color=0xffeedd, intensity=3.0, dist=18) {
-  const l = new THREE.PointLight(color, intensity, dist);
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(5, 10, 5);
+scene.add(sun);
+
+const fill = new THREE.DirectionalLight(0x6688aa, 0.8);
+fill.position.set(-5, 6, -8);
+scene.add(fill);
+
+// Coloured accent lights using high-candela values for r155+ physical model
+function addAccent(x, y, z, color, intensity=800, dist=20) {
+  const l = new THREE.PointLight(color, intensity, dist, 2);
   l.position.set(x, y, z);
-  l.castShadow = false; // skip shadows for perf & visibility
   scene.add(l);
-  return l;
 }
-addLight( 0,  3.2,  0,   0xaabbdd, 4.0, 28); // central fill
-addLight(-8,  3,   -8,   0xffdd99, 3.0, 16);
-addLight( 8,  3,    8,   0xffdd99, 3.0, 16);
-addLight(-8,  3,    8,   0xddddff, 2.5, 14);
-addLight( 8,  3,   -8,   0xddddff, 2.5, 14);
-addLight( 0,  3,   12,   0xff6633, 2.5, 12); // red zone — KOVAC room
-addLight( 0,  3,  -12,   0x44bbff, 2.5, 12); // blue zone — exit
+addAccent( 0,  3.5,  12, 0xff4400); // KOVAC room — red
+addAccent( 0,  3.5, -12, 0x0088ff); // exit zone — blue
 
 // ─── GEOMETRY HELPERS ────────────────────────────────────────────────────────
-const WALL_MAT  = new THREE.MeshLambertMaterial({ color: 0x3a5068 });
-const FLOOR_MAT = new THREE.MeshLambertMaterial({ color: 0x2a2a36 });
-const CEIL_MAT  = new THREE.MeshLambertMaterial({ color: 0x1e1e28 });
+const WALL_MAT  = new THREE.MeshLambertMaterial({ color: 0x5577aa });
+const FLOOR_MAT = new THREE.MeshLambertMaterial({ color: 0x445566 });
+const CEIL_MAT  = new THREE.MeshLambertMaterial({ color: 0x2a3040 });
 
 function box(w, h, d, mat, x, y, z) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
